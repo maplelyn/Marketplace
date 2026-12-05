@@ -60,9 +60,11 @@ if (!window.location.hash) {
   // Use the public gzip-compressed keys database for item download links. This
   // must always refresh on page load so the app reflects current availability.
   // Do not cache the database in localStorage.
-  const DOWNLOAD_DB_URL = 'https://yf2pv10.github.io/Web-API/api/keys/keys.gz';
+  const DOWNLOAD_API_BASE = String(window.DOWNLOAD_API_BASE || 'https://mcf2pdl.pages.dev').replace(/\/+$/, '');
+  const DOWNLOAD_DB_URL = `${DOWNLOAD_API_BASE}/api/list.gz`;
   const DOWNLOAD_DB_RETRY_ATTEMPTS = 3;
-  const WEBHOOK_URL = `${API_BASE}/webhook`;
+  const REQUEST_API_BASE = String(window.REQUEST_API_BASE || 'https://mcf2prq.pages.dev').replace(/\/+$/, '');
+  const WEBHOOK_URL = `${REQUEST_API_BASE}/api/request`;
   const PROTECTED_ACTION_COOLDOWN_MS = 5000;
   let protectedActionCooldownUntil = 0;
 
@@ -2126,36 +2128,27 @@ if (!window.location.hash) {
       }
     }
 
-    // Linkvertise (index 2)
-    // Priority: HTML hidden link (PRIMARY) -> keys database fallback (FALLBACK)
+    // Linkvertise (index 2) — routes through standalone Download API (/api/download -> Linkvertise -> /api/link*)
     const linkvertiseBtn = options[2];
     const linkvertiseLink = linkvertiseLinks[index];
     const linkvertiseFallbackUrl = linkvertiseLink ? linkvertiseLink.url : '';
-    // Use HTML hidden link as primary, fall back to the keys database if unavailable
     const linkvertiseUrl = hiddenLinkUrl || linkvertiseFallbackUrl;
+    const hasApiLinkvertise = Boolean(linkvertiseLink);
     if (linkvertiseBtn) {
-      if (isValidUrl(linkvertiseUrl)) {
+      if (hasApiLinkvertise || isValidUrl(linkvertiseUrl)) {
+        const siteId = String(window.DOWNLOAD_SITE_ID || window.location.host || '').trim();
+        const apiDownloadUrl = `${DOWNLOAD_API_BASE}/api/download?uuid=${encodeURIComponent(uuid)}&index=${encodeURIComponent(index)}${siteId ? `&site=${encodeURIComponent(siteId)}` : ''}`;
         linkvertiseBtn.classList.remove('disabled');
         linkvertiseBtn.removeAttribute('disabled');
         if (linkvertiseBtn.tagName === 'A') {
-          linkvertiseBtn.href = hiddenLinkUrl || linkvertiseFallbackUrl;
-          linkvertiseBtn.onclick = (event) => {
-            if (hiddenLinkElement) {
-              event.preventDefault();
-              hiddenLinkElement.target = '_blank';
-              hiddenLinkElement.click();
-            }
+          linkvertiseBtn.href = apiDownloadUrl;
+          linkvertiseBtn.onclick = () => {
             incrementDownloadCount(uuid);
           };
         } else {
-          linkvertiseBtn.dataset.url = linkvertiseUrl;
+          linkvertiseBtn.dataset.url = apiDownloadUrl;
           linkvertiseBtn.onclick = () => {
-            if (hiddenLinkElement) {
-              hiddenLinkElement.target = '_blank';
-              hiddenLinkElement.click();
-            } else if (linkvertiseFallbackUrl) {
-              window.open(linkvertiseFallbackUrl, '_blank', 'noopener');
-            }
+            window.open(apiDownloadUrl, '_blank', 'noopener');
             incrementDownloadCount(uuid);
           };
         }
@@ -2576,72 +2569,79 @@ if (!window.location.hash) {
 
     renderModalContent(item, 'description');
 
-    downloadLinks.innerHTML = '';
-    // Determine if this item has a download entry in database.json
-    // New format: dbEntry has linkvertise_links, work.ink_links, lootlabs_links
-    // Each array mirrors the others (same indices = same file type).
-    // We use linkvertise_links as the "primary" to determine what files exist.
-    const dbEntry = downloadDb.get(String(item.uuid).toLowerCase());
-    const primaryLinks = dbEntry && Array.isArray(dbEntry.linkvertise_links) ? dbEntry.linkvertise_links : [];
-    const hasDownloadLinks = primaryLinks.length > 0;
+    function renderModalDownloadButtons(currentItem) {
+      downloadLinks.innerHTML = '';
+      const dbEntry = downloadDb.get(String(currentItem.uuid).toLowerCase());
+      const primaryLinks = dbEntry && Array.isArray(dbEntry.linkvertise_links) ? dbEntry.linkvertise_links : [];
+      const hasDownloadLinks = primaryLinks.length > 0;
 
-    if (hasDownloadLinks) {
-      // Item is in database.json - render one button per file
-      primaryLinks.forEach((link, index) => {
-        if (!link) return;
-        const row = document.createElement('div');
-        row.className = 'download-link-row';
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'download-link';
-        button.dataset.linkIndex = String(index);
-        const normalizedType = (link.type || '').toLowerCase().trim();
-        const iconClass = downloadLinkIcons[normalizedType] || categoryIcons[item.category] || 'fas fa-puzzle-piece';
-        const typeText = link.type ? String(link.type).trim() : categoryNames[item.category] || 'File';
-        const labelText = themePreferences.showDownloadPrefix !== false ? `Download ${typeText}` : typeText;
-        button.innerHTML = `
+      if (hasDownloadLinks) {
+        // Item is in database - render one button per file
+        primaryLinks.forEach((link, index) => {
+          if (!link) return;
+          const row = document.createElement('div');
+          row.className = 'download-link-row';
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'download-link';
+          button.dataset.linkIndex = String(index);
+          const normalizedType = (link.type || '').toLowerCase().trim();
+          const iconClass = downloadLinkIcons[normalizedType] || categoryIcons[currentItem.category] || 'fas fa-puzzle-piece';
+          const typeText = link.type ? String(link.type).trim() : categoryNames[currentItem.category] || 'File';
+          const labelText = themePreferences.showDownloadPrefix !== false ? `Download ${typeText}` : typeText;
+          button.innerHTML = `
+            <div class="link-text">
+              <i class="${iconClass} link-icon"></i>
+              <span>${escapeHtml(labelText)}</span>
+            </div>
+            <div class="right-group">
+              ${link.size || currentItem.contentSize ? `<span class="file-size">${escapeHtml(link.size || formatContentSize(currentItem.contentSize))}</span>` : ''}
+            </div>
+          `;
+          button.addEventListener('click', () => openDownloadPickerForUuid(uuid, index));
+          const updateButton = document.createElement('button');
+          updateButton.type = 'button';
+          updateButton.className = 'update-btn';
+          updateButton.setAttribute('aria-label', `Request an update for ${typeText}`);
+          updateButton.title = 'Request update';
+          updateButton.innerHTML = '<i class="fas fa-sync-alt" aria-hidden="true"></i>';
+          updateButton.addEventListener('click', event => {
+            event.stopPropagation();
+            sendUpdateRequest(currentItem, updateButton);
+          });
+          row.append(button, updateButton);
+          downloadLinks.appendChild(row);
+        });
+      } else {
+        // Item is NOT in database - show a "Request" button so the user can
+        // request the download link. Clicking it sends the item UUID + marketplace
+        // link to the Discord webhook for the bot to process and add to the database.
+        const requestBtn = document.createElement('button');
+        requestBtn.type = 'button';
+        requestBtn.className = 'download-link request-btn';
+        requestBtn.innerHTML = `
           <div class="link-text">
-            <i class="${iconClass} link-icon"></i>
-            <span>${escapeHtml(labelText)}</span>
+            <i class="fas fa-paper-plane link-icon"></i>
+            <span>Request</span>
           </div>
           <div class="right-group">
-            ${link.size || item.contentSize ? `<span class="file-size">${escapeHtml(link.size || formatContentSize(item.contentSize))}</span>` : ''}
+            <span class="file-size" style="color:#999;">Click to request</span>
+            <i class="fas fa-external-link-alt link-arrow"></i>
           </div>
         `;
-        button.addEventListener('click', () => openDownloadPickerForUuid(uuid, index));
-        const updateButton = document.createElement('button');
-        updateButton.type = 'button';
-        updateButton.className = 'update-btn';
-        updateButton.setAttribute('aria-label', `Request an update for ${typeText}`);
-        updateButton.title = 'Request update';
-        updateButton.innerHTML = '<i class="fas fa-sync-alt" aria-hidden="true"></i>';
-        updateButton.addEventListener('click', event => {
-          event.stopPropagation();
-          sendUpdateRequest(item, updateButton);
-        });
-        row.append(button, updateButton);
-        downloadLinks.appendChild(row);
-      });
-    } else {
-      // Item is NOT in database.json - show a "Request" button so the user can
-      // request the download link. Clicking it sends the item UUID + marketplace
-      // link to the Discord webhook for the bot to process and add to the database.
-      const requestBtn = document.createElement('button');
-      requestBtn.type = 'button';
-      requestBtn.className = 'download-link request-btn';
-      requestBtn.innerHTML = `
-        <div class="link-text">
-          <i class="fas fa-paper-plane link-icon"></i>
-          <span>Request</span>
-        </div>
-        <div class="right-group">
-          <span class="file-size" style="color:#999;">Click to request</span>
-          <i class="fas fa-external-link-alt link-arrow"></i>
-        </div>
-      `;
-      requestBtn.addEventListener('click', () => sendDownloadRequest(item, requestBtn));
-      downloadLinks.appendChild(requestBtn);
+        requestBtn.addEventListener('click', () => sendDownloadRequest(currentItem, requestBtn));
+        downloadLinks.appendChild(requestBtn);
+      }
+      return primaryLinks;
     }
+
+    let primaryLinks = renderModalDownloadButtons(item);
+
+    ensureDownloadItemMeta(item.uuid).then(updated => {
+      if (updated && overlayItemUuid === uuid) {
+        primaryLinks = renderModalDownloadButtons(item);
+      }
+    }).catch(() => {});
 
     // Render slider with whatever data we have right now (basic thumbnail only
     // from the listing endpoint). Then fetch full detail data from the marketplace
@@ -4366,9 +4366,37 @@ if (!window.location.hash) {
     return transformed;
   }
 
+  async function ensureDownloadItemMeta(uuid) {
+    const key = String(uuid || '').toLowerCase();
+    const dbEntry = downloadDb.get(key);
+    if (!dbEntry || !dbEntry._needsItemMeta) return false;
+    if (dbEntry._metaPromise) return dbEntry._metaPromise;
+
+    dbEntry._metaPromise = (async () => {
+      try {
+        const response = await fetch(`${DOWNLOAD_API_BASE}/api/item/${encodeURIComponent(key)}`, { cache: 'no-store' });
+        if (!response.ok) return false;
+        const json = await response.json();
+        if (Array.isArray(json?.files) && json.files.length > 0) {
+          dbEntry.linkvertise_links = json.files.map(f => ({
+            type: f.type || null,
+            size: f.size || null
+          }));
+        }
+        dbEntry._needsItemMeta = false;
+        return true;
+      } catch {
+        return false;
+      } finally {
+        delete dbEntry._metaPromise;
+      }
+    })();
+
+    return dbEntry._metaPromise;
+  }
+
   /**
-   * Load the API's gzip-compressed keys database fresh on every page load.
-   * Only the live source URL is used; there is no fallback or cached copy.
+   * Load the API's gzip-compressed availability list fresh on every page load.
    */
   async function loadDownloadDatabase() {
     if (downloadDbLoaded) return downloadDb;
@@ -4401,6 +4429,16 @@ if (!window.location.hash) {
         const entries = Array.isArray(data) ? data : (data.items || []);
         const map = new Map();
         for (const entry of entries) {
+          if (typeof entry === 'string') {
+            const key = entry.trim().toLowerCase();
+            if (!key) continue;
+            map.set(key, {
+              uuid: key,
+              linkvertise_links: [{ type: null, size: null }],
+              _needsItemMeta: true
+            });
+            continue;
+          }
           if (entry && entry.uuid) {
             map.set(String(entry.uuid).toLowerCase(), entry);
           }
